@@ -35,7 +35,7 @@ from vpndetection_fastapi import lookup
 @app.get("/")
 async def index(request: Request):
     found = lookup(request)
-    return {"vpn": found.result.is_vpn}
+    return {"vpn": found.result.is_vpn if found.result else None}
 ```
 
 A request your `skip` claims gets no answer, and `lookup(request)` is `None` for it.
