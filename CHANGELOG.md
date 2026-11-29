@@ -2,6 +2,12 @@
 
 What each release changed for you, newest first. Each line is a commit's summary, linked to its full description and diff. Releases before 2.0.5 are described by their release commits.
 
+## 3.0.1 - 2026-11-29
+
+### Features
+
+- Require vpndetection 6.1.0: a capped answer raises CappedAnswerError ([`15c8564`](https://github.com/vpndetection-io/sdk-python-fastapi/commit/15c8564dff7e85cc8f45414eef61291de58d9b15))
+
 ## 3.0.0 - 2026-11-29
 
 ### Breaking changes
