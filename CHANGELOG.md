@@ -2,6 +2,12 @@
 
 What each release changed for you, newest first. Each line is a commit's summary, linked to its full description and diff. Releases before 2.0.5 are described by their release commits.
 
+## 3.0.0 - 2026-11-29
+
+### Breaking changes
+
+- Require vpndetection 6.0.0: a capped lookup fails open and is logged once a minute ([`965fa56`](https://github.com/vpndetection-io/sdk-python-fastapi/commit/965fa56e38b77b9d51d9d205f0858764e23ed514))
+
 ## 2.2.7 - 2026-11-29
 
 ### Features
