@@ -150,10 +150,11 @@ class VPNDetectionMiddleware:
     ``allow_bots=True`` sends the request's own ``User-Agent`` with its lookup and never
     refuses a crawler the answer verifies, here or in :func:`block_if`.
 
-    A lookup that fails - network, quota, an outage of ours - lets the request through and
-    records why on ``lookup(request).error``, unless you set ``fail_closed``. A capped
-    lookup is a failed one: the error is ``quota_exceeded``, no answer is attached, and it
-    is logged at error level at most once a minute.
+    A lookup that fails - network, a spent quota, an outage of ours - lets the request
+    through and records why on ``lookup(request).error``, unless you set ``fail_closed``. A
+    spent quota is ``quota_exceeded`` with no answer attached; an answer carrying
+    ``cap_reached`` true fails the same way, and is logged at error level at most once a
+    minute.
 
     Written as raw ASGI rather than on ``BaseHTTPMiddleware``, which wraps the response
     in a streaming bridge that breaks background tasks and server-sent events - a cost
