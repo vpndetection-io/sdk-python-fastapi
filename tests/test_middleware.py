@@ -38,13 +38,15 @@ CORPUS = json.loads(
 MIDDLEWARE = CORPUS["middleware"]
 
 
-def serving(body: dict[str, Any], *, status: int = 200) -> AsyncVPNDetection:
+def serving(
+    body: dict[str, Any], *, status: int = 200, headers: dict[str, str] | None = None
+) -> AsyncVPNDetection:
     """A client whose every answer is ``body``, recording what it was asked about."""
 
     async def handle(request: httpx.Request) -> httpx.Response:
         ip = request.url.path.lstrip("/")
         asked.append(ip)
-        return httpx.Response(status, json={"ip": ip, **body})
+        return httpx.Response(status, json={"ip": ip, **body}, headers=headers)
 
     asked: list[str] = []
     client = AsyncVPNDetection(cache=False, retries=0, transport=httpx.MockTransport(handle))
@@ -257,6 +259,92 @@ def test_a_failing_lookup_lets_the_visitor_through() -> None:
     )
     assert status == 200
     assert body["error"] == "VPNDetectionError"
+
+
+# A key past its quota is refused with a 429 quota_exceeded and no answer (corpus
+# `middleware.quotaSpent`). The middleware treats it as the capped lookup above: nothing attached,
+# the request passes unless fail_closed refuses it, and the same error line is logged at most once
+# a minute.
+QUOTA_SPENT = MIDDLEWARE["quotaSpent"]
+
+
+def spent() -> AsyncVPNDetection:
+    return serving(
+        QUOTA_SPENT["body"], status=QUOTA_SPENT["status"], headers=QUOTA_SPENT["headers"]
+    )
+
+
+def test_a_spent_quota_fails_open_with_nothing_attached_and_no_condition_evaluated() -> None:
+    warnings: list[str] = []
+    status, body = get(
+        app_with(
+            client=spent(),
+            ip_selector=fixed_ip,
+            block_condition=QUOTA_SPENT["condition"],
+            on_warn=warnings.append,
+        )
+    )
+    assert status == 200, "it fails open"
+    assert body["attached"] is True and body["has_result"] is False, "nothing attached"
+    assert body["error_kind"] == "quota_exceeded"
+    assert warnings == [], (
+        "the condition on is_vpn was not evaluated, so no plan gap is reported"
+    )
+
+
+def test_a_spent_quota_is_refused_under_fail_closed() -> None:
+    status, body = get(
+        app_with(
+            client=spent(),
+            ip_selector=fixed_ip,
+            block_condition=QUOTA_SPENT["condition"],
+            fail_closed=True,
+        )
+    )
+    assert status == 403
+    assert body == {"error": "access denied"}
+
+
+def test_a_spent_quota_logs_at_error_level_naming_quota_exceeded_once_a_minute(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    app = app_with(
+        client=spent(), ip_selector=fixed_ip, block_condition=QUOTA_SPENT["condition"]
+    )
+    with caplog.at_level("DEBUG", logger="vpndetection"):
+        for _ in range(3):
+            get(app)
+    assert [record.levelname for record in caplog.records] == ["ERROR"], (
+        "three requests, one line"
+    )
+    assert "quota_exceeded" in caplog.records[0].getMessage()
+
+
+def test_a_failure_that_is_not_quota_exceeded_never_writes_the_line(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    for status in (500, 401, 403, 400):
+        app = app_with(
+            client=serving({"error": "no"}, status=status),
+            ip_selector=fixed_ip,
+            block_condition={"is_vpn": True},
+        )
+        with caplog.at_level("DEBUG", logger="vpndetection"):
+            _, body = get(app)
+        assert body["error"] == "VPNDetectionError" and body["error_kind"] != "quota_exceeded"
+    retry = serving({"error": "slow down"}, status=429, headers={"Retry-After": "7"})
+    app = app_with(client=retry, ip_selector=fixed_ip, block_condition={"is_vpn": True})
+    with caplog.at_level("DEBUG", logger="vpndetection"):
+        _, body = get(app)
+    assert body["error_kind"] == "rate_limited"
+    assert caplog.records == []
+
+
+def test_a_view_check_judges_a_spent_quota_as_a_failed_lookup() -> None:
+    options = {"client": spent(), "ip_selector": fixed_ip}
+    assert fetch(fastapi_with(**options), "/guarded")[0] == 200
+    closed = fastapi_with({"condition": {"is_vpn": True}, "fail_closed": True}, **options)
+    assert fetch(closed, "/guarded")[0] == 403
 
 
 # The test that matters. Every other assertion here would pass whether or not the
