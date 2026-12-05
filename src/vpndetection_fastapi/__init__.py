@@ -51,9 +51,17 @@ __version__ = "3.0.5"
 # never saw.
 _SKIPPED = "_vpndetection_skipped"
 
+
+def _header(request: Request, name: str) -> str | None:
+    # A repeated header is one list (RFC 9110 5.3): every line, joined, so a visitor's own
+    # ``X-Forwarded-For`` line cannot stand in front of the proxy's. ``get`` returns the first.
+    lines = request.headers.getlist(name)
+    return ", ".join(lines) if lines else None
+
+
 _SELECTORS: Selectors[Request] = bind_selectors(
     lambda request: RequestView(
-        header=lambda name: request.headers.get(name),
+        header=lambda name: _header(request, name),
         framework_ip=lambda: request.client.host if request.client else None,
     )
 )
