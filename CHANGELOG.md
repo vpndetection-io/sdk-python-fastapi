@@ -2,6 +2,16 @@
 
 What each release changed for you, newest first. Each line is a commit's summary, linked to its full description and diff. Releases before 2.0.5 are described by their release commits.
 
+## 3.0.6 - 2026-12-05
+
+### Features
+
+- Require vpndetection 6.3.0: ISP Proxy IP, and a spent quota logged once a minute ([`d511147`](https://github.com/vpndetection-io/sdk-python-fastapi/commit/d511147ba5e5de0d1bd74a4866dddc2de0b61a8c))
+
+### Fixes
+
+- Read a repeated X-Forwarded-For as one list ([`c5f2305`](https://github.com/vpndetection-io/sdk-python-fastapi/commit/c5f2305be8a1a917d8673084b52ba5b0bd836933))
+
 ## 3.0.5 - 2026-12-02
 
 ### Fixes
