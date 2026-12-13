@@ -2,6 +2,12 @@
 
 What each release changed for you, newest first. Each line is a commit's summary, linked to its full description and diff. Releases before 2.0.5 are described by their release commits.
 
+## 3.0.7 - 2026-12-13
+
+### Fixes
+
+- Require vpndetection 6.3.1: a skip or ip_selector that cannot be called is refused where the middleware is built ([`68f3082`](https://github.com/vpndetection-io/sdk-python-fastapi/commit/68f3082457fccbccfc4923dfb56ee1ad4cf079cb))
+
 ## 3.0.6 - 2026-12-05
 
 ### Features
