@@ -2,6 +2,12 @@
 
 What each release changed for you, newest first. Each line is a commit's summary, linked to its full description and diff. Releases before 2.0.5 are described by their release commits.
 
+## 3.0.8 - 2026-12-21
+
+### Fixes
+
+- Require vpndetection 6.3.2: its dependencies are floored past their advisories ([`6e09b80`](https://github.com/vpndetection-io/sdk-python-fastapi/commit/6e09b80f2e4530166de6e245a5efff6584acc21e))
+
 ## 3.0.7 - 2026-12-13
 
 ### Fixes
