@@ -124,7 +124,7 @@ app.add_middleware(CORSMiddleware, allow_origins=["https://shop.example"])
 
 The middleware looks up every HTTP request, `/docs` and wrong URLs included. Give it `skip=lambda request: not request.url.path.startswith("/gift-cards")` and only those endpoints cost a lookup. What is skipped is also never refused, not even by `block_if`.
 
-WebSockets are never looked up. `block_if` can't guard one either, and fails if a router with a WebSocket route depends on it. Use `AsyncVPNDetection` from the [`vpndetection`](https://docs.vpndetection.io/integrations/python?utm_source=readme&utm_medium=referral&utm_campaign=sdk-python-fastapi) library in the handler.
+WebSockets are never looked up. `block_if` can't guard one either, and fails if a router with a WebSocket route depends on it. Use `AsyncVPNDetection` from the [`vpndetection`](https://docs.vpndetection.io/sdks/python?utm_source=readme&utm_medium=referral&utm_campaign=sdk-python-fastapi) library in the handler.
 
 ## Crawlers that prove themselves
 
