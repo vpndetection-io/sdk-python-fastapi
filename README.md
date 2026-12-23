@@ -3,9 +3,7 @@
 [![PyPI](https://img.shields.io/pypi/v/vpndetection-fastapi.svg)](https://pypi.org/project/vpndetection-fastapi/)
 [![license](https://img.shields.io/pypi/l/vpndetection-fastapi.svg)](LICENSE)
 
-The official FastAPI middleware for the [VPNDetection](https://vpndetection.io/?utm_source=readme&utm_medium=referral&utm_campaign=sdk-python-fastapi) API: it checks each visitor's IP for VPN, Tor and proxy use, and can block them with a 403.
-
-It classifies the visitor behind each request: VPN, residential proxy, Tor, hosting, CDN or relay. Then it hands the answer to your code. Blocking is opt-in.
+VPN, Tor and proxy checks for FastAPI: middleware that attaches an answer to each request, and a dependency that refuses on one endpoint. The official package of [VPNDetection](https://vpndetection.io/?utm_source=readme&utm_medium=referral&utm_campaign=sdk-python-fastapi) for FastAPI, written as plain ASGI, so the middleware serves Starlette and Litestar as well.
 
 ## Getting Started
 
@@ -13,137 +11,160 @@ It classifies the visitor behind each request: VPN, residential proxy, Tor, host
 pip install vpndetection-fastapi
 ```
 
-Requires Python 3.11 or newer.
+This needs Python 3.11 or newer, and `VPNDETECTION_API_KEY` set to an API key, which [costs nothing](https://app.vpndetection.io/auth/signup?utm_source=readme&utm_medium=referral&utm_campaign=sdk-python-fastapi) and takes no card.
 
-**Start with a free API key**, no card needed: create one in the [console](https://app.vpndetection.io/?utm_source=readme&utm_medium=referral&utm_campaign=sdk-python-fastapi) and pass it in. A free key returns the core fields on its organization's quota: `ip`, `is_vpn`, Tor and relay detection, `is_anycast`, `hostname`, country-level `location` and `asn`. Every lookup your app makes counts against that quota, and past it each lookup fails with `quota_exceeded` until the quota resets. A paid plan answers more fields, at the volume you need ([pricing](https://vpndetection.io/pricing?utm_source=readme&utm_medium=referral&utm_campaign=sdk-python-fastapi)).
+Gift cards get stolen by guessing. A script asks for one balance after another until a card has money on it, and it changes its address before you have counted its tries. So this endpoint gives an address that hides somebody one try, where others get five:
 
 ```python
+import logging
 import os
+from typing import Annotated
 
-from fastapi import FastAPI
-from vpndetection_fastapi import VPNDetectionMiddleware
+from fastapi import Depends, FastAPI, HTTPException, Request
+from vpndetection_fastapi import VPNDetectionMiddleware, lookup
 
+log = logging.getLogger(__name__)
 app = FastAPI()
 app.add_middleware(VPNDetectionMiddleware, api_key=os.environ["VPNDETECTION_API_KEY"])
-```
-
-Pure ASGI, so this works on Starlette and Litestar too, not only FastAPI.
-
-```python
-from fastapi import Request
-from vpndetection_fastapi import lookup
 
 
-@app.get("/")
-async def index(request: Request):
+async def decide(request: Request) -> str:
     found = lookup(request)
-    return {"vpn": found.result.is_vpn if found.result else None}
+    if found is None or found.result is None:
+        log.error("shopper not checked: %r", found.error if found else "skipped")
+        return "record"
+    if found.result.is_relay:
+        return "allow"
+    if found.result.is_tor:
+        return "refuse"
+    return "limit" if found.result.is_vpn else "allow"
+
+
+Decision = Annotated[str, Depends(decide)]
+
+
+@app.get("/gift-cards/{number}/balance")
+async def balance(number: str, decision: Decision):
+    if decision == "refuse":
+        raise HTTPException(403, "Ask for your balance in one of our shops.")
+    # Count each address's tries on your side. The page only needs to know the number.
+    tries = 1 if decision == "limit" else 5
+    return {"card": number, "captcha_after": tries, "checked": decision != "record"}
 ```
 
-A request your `skip` claims gets no answer, and `lookup(request)` is `None` for it.
+The middleware has done the lookup before the endpoint starts, and `decide` turns it into a word. Any endpoint can now declare `decision: Decision` and never touch a flag. `is_relay` is asked first, for the shopper on an iPhone with iCloud Private Relay. `"record"` covers the request nobody could look up, and the log says why.
 
-By default nothing is blocked. Every request gets an answer and your own code decides what to do with it, since whether a VPN visitor is a problem depends on what they're doing.
-
-## Blocking
-
-Pass a `block_condition` and a matching request is answered with `403` and never reaches your code.
+To see it at work, let the test client come from Mullvad in Sydney:
 
 ```python
-block_condition = {"is_vpn": True}
+from fastapi.testclient import TestClient
+
+with TestClient(app, client=("103.214.20.88", 50000)) as client:
+    print(client.get("/gift-cards/6006/balance").json())
 ```
 
-A condition is written in the shape of a result, keyed by the same names the API uses, and only the members you name are considered. That lets it reach the evidence, not just the flags:
-
-```python
-{"is_vpn": True, "vpn": {"provider": "nordvpn"}}  # one provider
-{"is_resproxy": True, "resproxy": {"hits": {"gte": 5}}}  # a numeric threshold
-{"vpn": {"confidence": ["high", "medium"]}}  # any of these
-[{"is_tor": True}, {"is_resproxy": True}]  # a list is OR
+```text
+{'card': '6006', 'captcha_after': 1, 'checked': True}
 ```
 
-Values are matched by equality, strings without regard to case. A list means any-of. A dict of `gte`/`gt`/`lte`/`lt` compares numbers, and every bound you give must hold, so two of them are a range. A member the answer holds as a list (`web`, `pubproxy.protocols`, `bittorrent.clients`, `bot.agents`, `bot.categories`) matches when any one element does: `{"pubproxy": {"protocols": "socks5"}}` blocks a proxy that speaks SOCKS5 among others, and an object term such as `{"web": {"port": 443}}` must match a single row. Members set to `False` or `None` are ignored, so a condition states the signals you act on; one that constrains nothing would match every request, and is refused when the middleware is built rather than silently blocking all your traffic. A condition on `is_bot` or `asn.type` with a free key is reported as a member your plan does not include and never matches.
+In a test suite, build a new app for each test and keep the `with`. The middleware's connections belong to one event loop, and every `TestClient` starts another, so a shared app fails a lookup now and then with `Event loop is closed` and answers `'checked': False`.
 
-Replace the refusal with `on_blocked`.
+## Tell uvicorn about your proxy
 
-### Letting verified crawlers through
+The address comes from `request.client.host`, and uvicorn fills that in. It believes `X-Forwarded-For` from its own machine and from nobody else, so nginx beside it works without a setting, while nginx in another container or a load balancer doesn't. Every shopper then has the proxy's private address, which counts as clean, and one warning in the log is all you see. (From a CDN's public address you don't get the warning either.) Name the proxy's address or network:
 
-`allow_bots=True` sends each request's own `User-Agent` header with its lookup when it names a crawler, and a request whose answer verifies that crawler, `lookup(request).result.user_agent.verdict == "verified"`, is never refused, by `block_condition` or by `block_if`; the answer is still attached. Any other agent, or none, is not sent, since its verdict could only be `not_bot`. One address is looked up with at most four crawler agents an hour: past those its lookup sends none, and a request passes as a crawler only where the answer's `bot.verified` is true. It is off by default, which keeps one cached answer per address rather than one per agent.
+```bash
+uvicorn shop:app --forwarded-allow-ips=172.28.5.0/28
+```
+
+`fastapi run` takes the same option, and so does gunicorn when it runs uvicorn's workers. All three read `FORWARDED_ALLOW_IPS` from the environment.
+
+**Don't write `*` there.** It makes uvicorn believe everyone and take the first entry of the header, which the visitor writes: somebody on Tor sends `X-Forwarded-For: 1.1.1.1` and is looked up as `1.1.1.1`. Behind a Unix socket uvicorn has no address to compare, so leave the option out and count proxies from the right with `ip_selector=xff_ip_selector(1)`. For a CDN with its own header there is `header_ip_selector("CF-Connecting-IP")`, safe only while the CDN is the one road to your app. Both come from `vpndetection_fastapi`, and [The visitor's address](https://docs.vpndetection.io/get-started/visitor-address?utm_source=readme&utm_medium=referral&utm_campaign=sdk-python-fastapi) explains the choice.
+
+## Refuse with a dependency
+
+An endpoint that wants no Tor at all says so in its decorator, and a router says it for everything in it:
 
 ```python
+from fastapi import APIRouter
+from vpndetection_fastapi import block_if
+
+no_tor = Depends(block_if({"is_tor": True}, detail="Not available over Tor"))
+
+
+@app.post("/gift-cards/{number}/redeem", dependencies=[no_tor])
+async def redeem(number: str): ...
+
+
+staff = APIRouter(prefix="/staff", dependencies=[no_tor])
+```
+
+The visitor gets an `HTTPException`, so your own handler for those applies: `403` unless you pass `status_code`. The dependency makes no lookup of its own, and raises an error in an app without the middleware. As a parameter, it hands the endpoint what `lookup(request)` returns.
+
+Write a condition as the piece of an answer you don't want. All of `{"is_vpn": True, "location": {"country": "AU"}}` must be true, any one of the list `[{"is_tor": True}, {"is_vpn": True}]` is enough, and `{"is_dcproxy": True, "dcproxy": {"hits": {"gte": 5}}}` compares a number, on a plan that answers those fields. What it can't express is an exception, because `False` is skipped over; write that in `decide`. [More conditions](https://docs.vpndetection.io/get-started/web-apps?utm_source=readme&utm_medium=referral&utm_campaign=sdk-python-fastapi).
+
+`block_condition=` on the middleware refuses on every path, before FastAPI looks for an endpoint. Its answer is `{"error": "access denied"}`, or whatever `Response` your `on_blocked(request, found)` returns, awaited if need be.
+
+## Add CORS after it
+
+In FastAPI the middleware you add last runs first. If `CORSMiddleware` was added earlier, a refusal by `block_condition` leaves without CORS headers, and the browser tells your frontend about a CORS error where there was a `403`. This order is right, and it answers preflight requests without a lookup:
+
+```python
+from fastapi.middleware.cors import CORSMiddleware
+
 app.add_middleware(
     VPNDetectionMiddleware,
     api_key=os.environ["VPNDETECTION_API_KEY"],
-    block_condition={"is_hosting": True},
-    allow_bots=True,
+    block_condition={"is_tor": True},
 )
+app.add_middleware(CORSMiddleware, allow_origins=["https://shop.example"])
 ```
 
-With it on, a condition can name the verdict, refusing a forged crawler: `{"user_agent": {"verdict": "spoofed"}}`. Not every plan answers the verdict ([pricing](https://vpndetection.io/pricing?utm_source=readme&utm_medium=referral&utm_campaign=sdk-python-fastapi)): on a key whose plan does not, no crawler is let through, and the middleware warns once when that happens. `bot` and `is_bot` are not on every plan either, so a key whose plan lacks them gets no bot pass.
+## Paths it should leave alone
 
-### Blocking one endpoint
+The middleware looks up every HTTP request, `/docs` and wrong URLs included. Give it `skip=lambda request: not request.url.path.startswith("/gift-cards")` and only those endpoints cost a lookup. What is skipped is also never refused, not even by `block_if`.
 
-`block_condition` applies to every endpoint. In FastAPI, refuse a visitor on some endpoints only with the `block_if` dependency, on a path operation, a router or the app:
+WebSockets are never looked up. `block_if` can't guard one either, and fails if a router with a WebSocket route depends on it. Use `AsyncVPNDetection` from the [`vpndetection`](https://docs.vpndetection.io/integrations/python?utm_source=readme&utm_medium=referral&utm_campaign=sdk-python-fastapi) library in the handler.
+
+## Crawlers that prove themselves
+
+For pages you want found while servers are kept out, combine `block_condition={"is_hosting": True}` with `allow_bots=True`. The `User-Agent` of a request that claims to be a crawler then goes along with the lookup, and if the crawler's owner vouches for the address, no condition applies to it. With `allow_bots` on, `{"user_agent": {"verdict": "spoofed"}}` works too, and refuses whoever only pretends. Both need fields of [a paid plan](https://vpndetection.io/pricing?utm_source=readme&utm_medium=referral&utm_campaign=sdk-python-fastapi); on a key without the verdict, no crawler passes and one warning says why. A rule on `is_hosting` also refuses most people on a privacy relay, so keep it off the pages they use.
+
+## Requests without an answer
+
+With a slow answer, a revoked key or a used-up quota, the request goes on. `result` is `None` then, and `error` has the exception. `fail_closed=True`, which `block_if` takes too, refuses instead. [The go-live checklist](https://docs.vpndetection.io/get-started/production?utm_source=readme&utm_medium=referral&utm_campaign=sdk-python-fastapi) helps you pick per endpoint.
+
+The `vpndetection` logger reports a used-up quota, as an error naming `quota_exceeded`, once a minute at most. **It says nothing about any other failure**, so after a key was rotated carelessly every VPN gets five tries again. Look for `unauthorized` in what `decide` logs.
+
+## Latency
+
+The lookup is awaited, so other requests go on meanwhile. It may take 2.5 seconds, is not repeated on failure, and its answer lasts an hour in that worker process. Responses pass through untouched, streams and background tasks included. Past a few million visitors a day, [download the database](https://docs.vpndetection.io/get-started/api-or-database?utm_source=readme&utm_medium=referral&utm_campaign=sdk-python-fastapi) and look them up there.
+
+## Options
+
+| `add_middleware(VPNDetectionMiddleware, ...)` | Default |
+| --- | --- |
+| `api_key`, or `client` with an `AsyncVPNDetection` you made | |
+| `base_url` | our API |
+| `ip_selector` | `request.client.host` |
+| `skip` | looks every HTTP request up |
+| `block_condition`, `on_blocked` | refuses nobody; a JSON `403` |
+| `fail_closed` | `False` |
+| `allow_bots` | `False` |
+| `timeout`, `retries` | `2.5` seconds, `0` |
+| `on_missing_field` | `"warn"`, one log line for a condition your plan can't fill; `"raise"` answers `500` instead, `"ignore"` nothing |
+| `on_warn` | the `vpndetection` logger |
+
+FastAPI builds middleware late, so a misspelled option or an empty condition doesn't stop uvicorn: it starts, and every request is a `500`. Start it with `--lifespan on` and the mistake ends the deploy instead.
+
+## A flag that is None
+
+It wasn't checked, because your plan leaves it out, and no condition on it will ever match ([which plan answers what](https://docs.vpndetection.io/get-started/plans-and-fields?utm_source=readme&utm_medium=referral&utm_campaign=sdk-python-fastapi#a-missing-field-is-not-false)). The log warns you once of a flag or an object that is missing, and never of a detail inside one, such as `vpn.confidence` on some paid plans.
 
 ```python
-from fastapi import Depends
-from vpndetection_fastapi import block_if
-
-
-@app.get("/checkout", dependencies=[Depends(block_if({"is_vpn": True}))])
-async def checkout(): ...
+found.result.is_hosting  # None on a free key
+found.result.is_vpn  # True or False
 ```
-
-A refused request gets an `HTTPException`, `403` with `{"detail": "access denied"}` unless you pass `status_code` and `detail`. Declared as a parameter, the dependency hands the endpoint the answer. `block_if` takes the same condition, `fail_closed` and `on_missing_field`. It judges the answer the middleware already attached, so a visitor is looked up once however many endpoints check them, and it warns once for a member your plan doesn't include. A request `skip` claimed reaches the endpoint. The middleware still has to be added: without it, the dependency raises `RuntimeError` instead of letting everyone through.
-
-## Where the client address comes from
-
-Get this setting right, or none of the above works.
-
-By default the middleware uses `request.client.host`. uvicorn, and `fastapi run` with it, reads proxy headers by default, but only from a peer that `--forwarded-allow-ips` trusts, and that defaults to `127.0.0.1,::1` (or `$FORWARDED_ALLOW_IPS`). So behind a proxy on the same machine, the visitor's address arrives with no setup. Behind one anywhere else, such as nginx in its own container or a load balancer in a VPC, every visitor looks like the proxy. That address is usually a private one, which the middleware answers locally: nobody is flagged, nothing is blocked, and the private-address warning below is the only sign. Name your proxy, by its address or its subnet: `--forwarded-allow-ips=172.28.5.0/28`. gunicorn's own `--forwarded-allow-ips` works the same way. Never pass `*`. It trusts every peer, so the left-most `X-Forwarded-For` entry wins, and that is whatever the visitor sent: someone on a VPN who sends `X-Forwarded-For: 1.1.1.1` is looked up as `1.1.1.1`.
-
-For an edge that writes the address into its own header, name the header:
-
-```python
-from vpndetection_fastapi import header_ip_selector
-
-ip_selector = header_ip_selector("CF-Connecting-IP")  # or True-Client-IP, or your own
-```
-
-That header is read from every connection, whatever your proxy settings, so name it only when your edge is the one way in: let only its published address ranges reach the app, or have your own proxy drop the header from every other connection. Otherwise a visitor who reaches the app directly picks the address that gets looked up.
-
-`xff_ip_selector()` reads `X-Forwarded-For` directly. The left-most entry is whatever the caller sent, since proxies append to that header, so trust it only when an edge you control overwrites it. If you know how many proxies sit in front, count from the right instead: `xff_ip_selector(1)` is the address your nearest proxy saw.
-
-Anything else, pass your own callable. It receives the request and returns an address.
-
-If the address resolves to a private one, the middleware says so once through the `vpndetection` logger. That is expected on localhost and is the signal to fix your configuration anywhere else.
-
-## When a lookup fails
-
-The request is let through, and the reason is recorded on the answer's `error`. Our outage should not become yours, so a network failure, a spent quota or a rejected key all fail open. Pass `fail_closed=True` to block instead.
-
-A key whose organization's quota is spent, or a paid key past its overage cap, fails the lookup too: the client library raises `quota_exceeded`, a `429` that lasts until the quota resets. The middleware attaches nothing, evaluates no `block_condition`, and lets the request through (or refuses it under `fail_closed`), the reason on the answer's `error`, and says so on the `vpndetection` logger at error level, naming `quota_exceeded`, at most once a minute. An answer whose `cap_reached` is true (none is served today) fails the same way, as a `CappedAnswerError` whose `result` holds the answer. Private addresses are answered locally and never fail, so this will not lock you out in development.
-
-## Cost and latency
-
-Answers are cached for an hour, so a returning visitor costs nothing, and private addresses never leave the process. A cache miss is one request to our API, bounded at 2.5 seconds by default and not retried: on a request path, failing open fast beats holding a visitor while we retry. Both are adjustable, as is the cache, through a `vpndetection` client you build yourself and pass as `client`.
-
-Skip what you do not care about:
-
-```python
-skip = lambda request: request.url.path.startswith("/static")
-```
-
-Beyond a few million distinct visitors a day, stop calling the API per request: [download the dataset](https://vpndetection.io/?utm_source=readme&utm_medium=referral&utm_campaign=sdk-python-fastapi#databases) and look addresses up locally instead.
-
-## Absent is not false
-
-A free key's answers leave out `is_hosting`, `is_cdn`, the five proxy flags, `is_bot`, the carrier, satellite and service flags, `bot`, `company` and `abuse`, the city and region, the AS's `type`, and of the detail behind each flag they carry only Tor's and relay's. A field your plan does not include is `None`, which means "not in your plan" rather than "checked, and no". The AS's `type` and `is_vpn` are `None` the same way when an answer leaves them out, never `""` or `False`, and a `block_condition` on one never matches such an answer: the middleware reports it as a member the plan does not include.
-
-```python
-lookup(request).result.is_hosting  # None when your plan does not include it
-```
-
-A `block_condition` naming a member your plan does not serve can never match, so the middleware warns once instead of failing silently. Pass `on_missing_field="raise"` to make it an error.
 
 ## Other Libraries
 
