@@ -67,7 +67,7 @@ with TestClient(app, client=("103.214.20.88", 50000)) as client:
 {'card': '6006', 'captcha_after': 1, 'checked': True}
 ```
 
-In a test suite, build a new app for each test and keep the `with`. The middleware's connections belong to one event loop, and every `TestClient` starts another, so a shared app fails a lookup now and then with `Event loop is closed` and answers `'checked': False`.
+A test suite can share one app among its `TestClient`s.
 
 ## Tell uvicorn about your proxy
 
@@ -134,7 +134,7 @@ For pages you want found while servers are kept out, combine `block_condition={"
 
 With a slow answer, a revoked key or a used-up quota, the request goes on. `result` is `None` then, and `error` has the exception. `fail_closed=True`, which `block_if` takes too, refuses instead. [The go-live checklist](https://docs.vpndetection.io/get-started/production?utm_source=readme&utm_medium=referral&utm_campaign=sdk-python-fastapi) helps you pick per endpoint.
 
-The `vpndetection` logger reports a used-up quota, as an error naming `quota_exceeded`, once a minute at most. **It says nothing about any other failure**, so after a key was rotated carelessly every VPN gets five tries again. Look for `unauthorized` in what `decide` logs.
+The `vpndetection` logger reports a failing lookup, each sort once a minute at most: a used-up quota (`quota_exceeded`) and a refused key (`unauthorized` or `forbidden`) as errors, a timeout or a fault on our side as a warning. Have both kinds of error reach a person, since after a key was rotated carelessly every VPN gets five tries again.
 
 ## Latency
 
@@ -159,7 +159,7 @@ A misspelled option or an empty condition stops uvicorn as it starts, with the r
 
 ## A flag that is None
 
-It wasn't checked, because your plan leaves it out, and no condition on it will ever match ([which plan answers what](https://docs.vpndetection.io/get-started/plans-and-fields?utm_source=readme&utm_medium=referral&utm_campaign=sdk-python-fastapi#a-missing-field-is-not-false)). The log warns you once of a flag or an object that is missing, and never of a detail inside one, such as `vpn.confidence` on some paid plans.
+It wasn't checked, because your plan leaves it out, and no condition on it will ever match ([which plan answers what](https://docs.vpndetection.io/get-started/plans-and-fields?utm_source=readme&utm_medium=referral&utm_campaign=sdk-python-fastapi#a-missing-field-is-not-false)). The log warns you once of what is missing, down to a detail such as `vpn.confidence`.
 
 ```python
 found.result.is_hosting  # None on a free key

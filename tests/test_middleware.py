@@ -7,6 +7,7 @@ to arrive wearing a public address, through a selector.
 
 from __future__ import annotations
 
+import asyncio
 import json
 import os
 import pathlib
@@ -15,13 +16,15 @@ from typing import Any
 import httpx
 import pytest
 import vpndetection
-from fastapi import Depends, FastAPI
+from fastapi import APIRouter, Depends, FastAPI, WebSocket
 from starlette.applications import Starlette
-from starlette.requests import Request
+from starlette.requests import HTTPConnection, Request
 from starlette.responses import JSONResponse
 from starlette.routing import Route
 from starlette.testclient import TestClient
+from starlette.websockets import WebSocketDisconnect
 from vpndetection import AsyncVPNDetection
+from vpndetection.middleware import AsyncCore, Options
 
 from vpndetection_fastapi import (
     VPNDetectionMiddleware,
@@ -320,24 +323,44 @@ def test_a_spent_quota_logs_at_error_level_naming_quota_exceeded_once_a_minute(
     assert "quota_exceeded" in caplog.records[0].getMessage()
 
 
-def test_a_failure_that_is_not_quota_exceeded_never_writes_the_line(
-    caplog: pytest.LogCaptureFixture,
+FAILED = MIDDLEWARE["failedLookups"]
+
+
+@pytest.mark.parametrize("fail_closed", [False, True], ids=["fail-open", "fail-closed"])
+@pytest.mark.parametrize("case", FAILED["cases"], ids=lambda c: c["name"])
+def test_a_failed_lookup_is_said_once_and_never_writes_the_quota_line(
+    caplog: pytest.LogCaptureFixture, case: dict[str, Any], fail_closed: bool
 ) -> None:
-    for status in (500, 401, 403, 400):
-        app = app_with(
-            client=serving({"error": "no"}, status=status),
-            ip_selector=fixed_ip,
-            block_condition={"is_vpn": True},
-        )
-        with caplog.at_level("DEBUG", logger="vpndetection"):
-            _, body = get(app)
-        assert body["error"] == "VPNDetectionError" and body["error_kind"] != "quota_exceeded"
-    retry = serving({"error": "slow down"}, status=429, headers={"Retry-After": "7"})
-    app = app_with(client=retry, ip_selector=fixed_ip, block_condition={"is_vpn": True})
-    with caplog.at_level("DEBUG", logger="vpndetection"):
-        _, body = get(app)
-    assert body["error_kind"] == "rate_limited"
-    assert caplog.records == []
+    warnings: list[str] = []
+    failing = serving(case["body"], status=case["status"], headers=case["headers"])
+    app = app_with(
+        client=failing,
+        block_condition=FAILED["condition"],
+        fail_closed=fail_closed,
+        on_warn=warnings.append,
+    )
+    with (
+        caplog.at_level("DEBUG", logger="vpndetection"),
+        TestClient(app, client=(PUBLIC_IP, 12345)) as client,
+    ):
+        responses = [client.get("/") for _ in range(3)]
+    expect = FAILED["expect"]["failClosed" if fail_closed else "failOpen"]
+    assert [r.status_code for r in responses] == [200 if expect["passes"] else 403] * 3
+    if expect["passes"]:
+        assert responses[0].json()["error"] is not None
+        assert responses[0].json()["has_result"] is False
+    # The framework logs a refusal of its own, so only the library's lines are read.
+    records = [record for record in caplog.records if record.name == "vpndetection"]
+    logged = [record.getMessage() for record in records]
+    log = case["log"]
+    if log is None:
+        assert logged == [] and warnings == []
+    elif log["level"] == "error":
+        assert warnings == [] and [r.levelname for r in records] == ["ERROR"]
+        assert log["names"] in logged[0]
+    else:
+        assert logged == [] and len(warnings) == 1 and log["names"] in warnings[0]
+    assert all("quota_exceeded" not in line for line in logged + warnings)
 
 
 def test_a_view_check_judges_a_spent_quota_as_a_failed_lookup() -> None:
@@ -851,3 +874,206 @@ def test_a_bogon_peer_with_a_crawlers_agent_is_no_plan_gap(
         assert body["is_bogon"] is True and body["has_result"] is True and body["error"] is None
     assert sent == [], "a bogon reached the API"
     assert [w for w in warnings if "does not include" in w] == []
+
+
+NO_KEY = MIDDLEWARE["noKey"]
+
+
+@pytest.mark.parametrize("key", NO_KEY["keys"], ids=["none", "empty", "blank"])
+def test_an_app_built_with_no_key_warns_once_and_still_serves(
+    monkeypatch: pytest.MonkeyPatch, key: str | None
+) -> None:
+    api_answering(monkeypatch, None)
+    warnings: list[str] = []
+    app = app_with(api_key=key, on_warn=warnings.append)
+    with TestClient(app, client=(PUBLIC_IP, 12345)) as client:
+        assert [client.get("/").status_code for _ in range(2)] == [200, 200]
+    assert len(warnings) == NO_KEY["warnings"]
+    assert NO_KEY["names"] in warnings[0] and "api_key" in warnings[0]
+
+
+LONG_AGENT = MIDDLEWARE["longAgent"]
+
+
+@pytest.mark.parametrize("agent", LONG_AGENT["agents"], ids=["ascii", "multibyte"])
+def test_a_long_agent_is_cut_and_the_visitor_still_refused(agent: dict[str, Any]) -> None:
+    sent: list[str] = []
+
+    async def handle(request: httpx.Request) -> httpx.Response:
+        sent.append(request.url.params["user_agent"])
+        return httpx.Response(200, json={"ip": LONG_AGENT["ip"], "is_vpn": True})
+
+    app = app_with(
+        client=AsyncVPNDetection(transport=httpx.MockTransport(handle)),
+        block_condition=LONG_AGENT["condition"],
+        allow_bots=True,
+    )
+    header = (agent["prefix"] + agent["repeat"] * agent["times"]).encode()
+    with TestClient(app, client=(LONG_AGENT["ip"], 12345)) as client:
+        response = client.get("/", headers={"User-Agent": header})
+    assert response.status_code == 403
+    assert len(sent) == LONG_AGENT["expect"]["requests"]
+    # ASGI hands a header over as Latin-1, so the agent is cut as the framework reads it.
+    read = header.decode("latin-1").encode()
+    assert len(sent[0].encode()) in (1023, 1024) and read.startswith(sent[0].encode())
+
+
+def test_the_non_public_warning_holds_no_part_of_a_zone() -> None:
+    zoned = MIDDLEWARE["bogonWarning"]["zoned"]
+    warnings: list[str] = []
+    app = app_with(
+        client=serving({}), ip_selector=lambda _r: zoned["ip"], on_warn=warnings.append
+    )
+    with TestClient(app, client=(PUBLIC_IP, 12345)) as client:
+        assert client.get("/").status_code == 200
+    [line] = warnings
+    assert zoned["names"] in line and "%" not in line and "forged" not in line
+
+
+async def _nothing(scope: Any, receive: Any, send: Any) -> None:
+    return None
+
+
+def test_an_on_blocked_that_cannot_be_called_is_refused_where_it_is_built() -> None:
+    with pytest.raises(TypeError, match="on_blocked must be callable"):
+        VPNDetectionMiddleware(_nothing, on_blocked="refuse")  # type: ignore[arg-type]
+    with pytest.raises(TypeError, match="on_blocked must be callable"):
+        get(app_with(on_blocked="refuse"))
+    status, _ = get(app_with(client=serving({}), on_blocked=None))
+    assert status == 200
+
+
+BROKEN: list[tuple[dict[str, Any], type[Exception], str]] = [
+    ({"block_condition": {"is_vpn": False}}, ValueError, "constrains nothing"),
+    ({"block_conditon": {"is_vpn": True}}, TypeError, "block_conditon"),
+    ({"timeout": 0}, ValueError, "timeout"),
+    ({"on_blocked": 1}, TypeError, "on_blocked"),
+]
+
+
+@pytest.mark.parametrize(("options", "raised", "words"), BROKEN)
+def test_an_option_that_cannot_work_fails_the_start(
+    options: dict[str, Any], raised: type[Exception], words: str
+) -> None:
+    app = fastapi_with(api_key="a-key", **options)
+    sent: list[dict[str, Any]] = []
+
+    async def receive() -> dict[str, Any]:
+        return {"type": "lifespan.startup"}
+
+    async def send(message: Any) -> None:
+        sent.append(message)
+
+    with pytest.raises(raised, match=words):
+        asyncio.run(app({"type": "lifespan", "asgi": {"version": "3.0"}}, receive, send))
+    assert [message["type"] for message in sent] == ["lifespan.startup.failed"]
+    assert words in sent[0]["message"]
+    with pytest.raises(raised, match=words), TestClient(app):
+        pass
+    # Where no startup runs, every request raises it.
+    client = TestClient(app, client=(PUBLIC_IP, 12345))
+    for _ in range(2):
+        with pytest.raises(raised, match=words):
+            client.get("/")
+
+
+def websocket_app(
+    condition: dict[str, Any] | None, attach: dict[str, Any] | None, **options: Any
+) -> FastAPI:
+    """A FastAPI app with the middleware and a router holding a route of each kind, both
+    behind ``block_if`` when ``condition`` is given. ``attach``, an answer's body, is looked up
+    and attached to a WebSocket by the app's own dependency."""
+    app = FastAPI()
+    dependencies = []
+    if attach is not None:
+        core: AsyncCore[Any] = AsyncCore(
+            Options(client=serving(attach)), lambda conn: conn.client.host
+        )
+
+        async def look_up(connection: HTTPConnection) -> None:
+            if connection.scope["type"] == "websocket":
+                connection.state.vpndetection = await core.evaluate(connection)
+
+        dependencies.append(Depends(look_up))
+    if condition is not None:
+        dependencies.append(Depends(block_if(condition)))
+    router = APIRouter(dependencies=dependencies)
+
+    @router.get("/http")
+    async def over_http() -> dict[str, bool]:
+        return {"ok": True}
+
+    @router.websocket("/ws")
+    async def over_websocket(websocket: WebSocket) -> None:
+        await websocket.accept()
+        await websocket.send_text("in")
+        await websocket.close()
+
+    app.include_router(router)
+    app.add_middleware(VPNDetectionMiddleware, **options)
+    return app
+
+
+def open_websocket(client: TestClient) -> str:
+    with client.websocket_connect("/ws") as websocket:
+        return websocket.receive_text()
+
+
+def test_block_if_refuses_a_blocked_visitors_websocket_before_it_is_accepted() -> None:
+    vpn = {"is_vpn": True}
+    app = websocket_app({"is_vpn": True}, vpn, client=serving(vpn))
+    with TestClient(app, client=(PUBLIC_IP, 12345)) as client:
+        with pytest.raises(WebSocketDisconnect) as refused:
+            open_websocket(client)
+        assert client.get("/http").status_code == 403
+    assert refused.value.code == 1008 and refused.value.reason == "access denied"
+
+    clean = {"is_vpn": False}
+    app = websocket_app({"is_vpn": True}, clean, client=serving(clean))
+    with TestClient(app, client=(PUBLIC_IP, 12345)) as client:
+        assert open_websocket(client) == "in"
+        assert client.get("/http").status_code == 200
+
+
+def test_block_if_on_a_websocket_nothing_looked_up_names_the_cause() -> None:
+    app = websocket_app({"is_vpn": True}, None, client=serving({"is_vpn": False}))
+    with TestClient(app, client=(PUBLIC_IP, 12345)) as client:
+        with pytest.raises(RuntimeError, match="looks up HTTP requests only"):
+            open_websocket(client)
+        assert client.get("/http").status_code == 200, "the router's HTTP route still works"
+
+
+def test_a_websocket_passing_unchecked_under_a_condition_is_warned_of_once() -> None:
+    warnings: list[str] = []
+    looked = serving({"is_vpn": True})
+    app = websocket_app(
+        None, None, client=looked, block_condition={"is_vpn": True}, on_warn=warnings.append
+    )
+    with TestClient(app, client=(PUBLIC_IP, 12345)) as client:
+        assert [open_websocket(client) for _ in range(2)] == ["in", "in"]
+    assert looked.asked == []  # type: ignore[attr-defined]
+    [line] = warnings
+    assert "a WebSocket connection was not checked" in line
+
+    warnings.clear()
+    app = websocket_app(None, None, client=looked, on_warn=warnings.append)
+    with TestClient(app, client=(PUBLIC_IP, 12345)) as client:
+        assert open_websocket(client) == "in"
+    assert warnings == [], "with no block_condition there is nothing to pass unchecked"
+
+
+def test_the_websocket_warning_survives_a_sink_that_raises(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    def broken(_: str) -> None:
+        raise RuntimeError("sink down")
+
+    app = websocket_app(
+        None, None, client=serving({}), block_condition={"is_vpn": True}, on_warn=broken
+    )
+    with (
+        caplog.at_level("DEBUG", logger="vpndetection"),
+        TestClient(app, client=(PUBLIC_IP, 12345)) as client,
+    ):
+        assert open_websocket(client) == "in"
+    assert "a WebSocket connection was not checked" in caplog.records[-1].getMessage()
