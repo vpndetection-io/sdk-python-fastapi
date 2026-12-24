@@ -16,11 +16,12 @@ framework-agnostic half lives in ``vpndetection.middleware``.
 
 from __future__ import annotations
 
+import logging
 from collections.abc import Awaitable, Callable
 from typing import Any
 
-from starlette.exceptions import HTTPException
-from starlette.requests import Request
+from starlette.exceptions import HTTPException, WebSocketException
+from starlette.requests import HTTPConnection, Request
 from starlette.responses import JSONResponse, Response
 from starlette.types import ASGIApp, Receive, Scope, Send
 from vpndetection.middleware import (
@@ -50,6 +51,14 @@ __version__ = "3.0.10"
 # Set on a request ``skip`` claimed, so block_if can tell it from one the middleware
 # never saw.
 _SKIPPED = "_vpndetection_skipped"
+
+# What the first WebSocket to pass under a ``block_condition`` is warned of.
+_WEBSOCKET_UNCHECKED = (
+    "a WebSocket connection was not checked: this middleware looks up HTTP requests only, so "
+    "block_condition refuses no WebSocket"
+)
+
+_log = logging.getLogger("vpndetection")
 
 
 def _header(request: Request, name: str) -> str | None:
@@ -90,10 +99,11 @@ xff_ip_selector = _SELECTORS.xff
 header_ip_selector = _SELECTORS.header
 
 
-def lookup(request: Request) -> Lookup | None:
+def lookup(request: HTTPConnection) -> Lookup | None:
     """What the middleware found out about this visitor.
 
-    None when the middleware has not run for this route, or when ``skip`` claimed it.
+    None when the middleware has not run for this route, when ``skip`` claimed it, and on a
+    WebSocket, which is never looked up.
     """
     return getattr(request.state, "vpndetection", None)
 
@@ -106,7 +116,7 @@ def block_if(
     fail_closed: bool = False,
     on_missing_field: MissingFieldAction = "warn",
     on_warn: Callable[[str], None] | None = None,
-) -> Callable[[Request], Awaitable[Lookup | None]]:
+) -> Callable[[HTTPConnection], Awaitable[Lookup | None]]:
     """A FastAPI dependency refusing one endpoint to a visitor matching ``condition``.
 
     The middleware's ``block_condition`` refuses on every endpoint; this refuses on the
@@ -126,6 +136,11 @@ def block_if(
     one whose lookup failed unless you set ``fail_closed``. A request the middleware
     never saw raises ``RuntimeError``: a check that silently never ran would be worse
     than none.
+
+    The middleware looks no WebSocket up, so on a WebSocket route this raises
+    ``RuntimeError`` too, unless your own code attached a :class:`Lookup` as
+    ``websocket.state.vpndetection``. One it refuses is closed with code 1008 before it is
+    accepted, with ``detail`` as the reason.
     """
     guard = Guard(
         condition,
@@ -135,16 +150,27 @@ def block_if(
         name="block_if",
     )
 
-    async def dependency(request: Request) -> Lookup | None:
+    # An HTTPConnection is what a route of either kind can hand a dependency. A Request
+    # would fail every WebSocket route with a TypeError that names no cause.
+    async def dependency(request: HTTPConnection) -> Lookup | None:
+        websocket = request.scope["type"] == "websocket"
         found = lookup(request)
         if found is None:
             if getattr(request.state, _SKIPPED, False):
                 return None
+            if websocket:
+                raise RuntimeError(
+                    "vpndetection: block_if cannot judge a WebSocket, since "
+                    "VPNDetectionMiddleware looks up HTTP requests only; take block_if off "
+                    "the WebSocket route"
+                )
             raise RuntimeError(
                 "vpndetection: block_if found no answer on this request; add "
                 "VPNDetectionMiddleware to the app"
             )
         if guard.blocks(found):
+            if websocket:
+                raise WebSocketException(code=1008, reason=str(detail))
             raise HTTPException(status_code=status_code, detail=detail)
         return found
 
@@ -164,6 +190,9 @@ class VPNDetectionMiddleware:
     ``cap_reached`` true fails the same way, and is logged at error level at most once a
     minute.
 
+    A WebSocket is never looked up, and the first to pass under a ``block_condition`` is
+    warned of.
+
     Written as raw ASGI rather than on ``BaseHTTPMiddleware``, which wraps the response
     in a streaming bridge that breaks background tasks and server-sent events - a cost
     no middleware that only reads the request should impose.
@@ -177,12 +206,17 @@ class VPNDetectionMiddleware:
         **options: Any,
     ) -> None:
         self.app = app
+        self._websocket_warned = False
         self._on_blocked = on_blocked or _refuse
+        settings: Options[Request] = Options(**options)
         self._core: AsyncCore[Request] = AsyncCore(
-            Options(**options), default_ip_selector, _user_agent
+            settings, default_ip_selector, _user_agent
         )
+        self._on_warn = settings.on_warn
 
     async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
+        if scope["type"] == "websocket":
+            self._warn_websocket()
         if scope["type"] != "http":
             await self.app(scope, receive, send)
             return
@@ -204,6 +238,18 @@ class VPNDetectionMiddleware:
                 await (await response)(scope, receive, send)
             return
         await self.app(scope, receive, send)
+
+    def _warn_websocket(self) -> None:
+        if self._websocket_warned or not self._core.blocking:
+            return
+        self._websocket_warned = True
+        if self._on_warn is not None:
+            try:
+                self._on_warn(_WEBSOCKET_UNCHECKED)
+                return
+            except Exception:  # noqa: BLE001 - a warning sink must never fail the connection
+                _log.exception("on_warn raised, so its warning goes to the log")
+        _log.warning("%s", _WEBSOCKET_UNCHECKED)
 
 
 def _user_agent(request: Request) -> str | None:
