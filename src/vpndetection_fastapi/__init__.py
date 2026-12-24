@@ -16,7 +16,9 @@ framework-agnostic half lives in ``vpndetection.middleware``.
 
 from __future__ import annotations
 
+import asyncio
 import logging
+import sys
 from collections.abc import Awaitable, Callable
 from typing import Any
 
@@ -193,6 +195,10 @@ class VPNDetectionMiddleware:
     A WebSocket is never looked up, and the first to pass under a ``block_condition`` is
     warned of.
 
+    An option that cannot work raises where the middleware is built. Starlette and FastAPI
+    build it as the server starts, so there the start is failed with the reason, and where no
+    startup runs, every request raises it.
+
     Written as raw ASGI rather than on ``BaseHTTPMiddleware``, which wraps the response
     in a streaming bridge that breaks background tasks and server-sent events - a cost
     no middleware that only reads the request should impose.
@@ -206,15 +212,31 @@ class VPNDetectionMiddleware:
         **options: Any,
     ) -> None:
         self.app = app
+        self._broken: Exception | None = None
         self._websocket_warned = False
-        self._on_blocked = on_blocked or _refuse
-        settings: Options[Request] = Options(**options)
-        self._core: AsyncCore[Request] = AsyncCore(
-            settings, default_ip_selector, _user_agent
-        )
-        self._on_warn = settings.on_warn
+        try:
+            _check_on_blocked(on_blocked)
+            self._on_blocked = on_blocked or _refuse
+            settings: Options[Request] = Options(**options)
+            self._core: AsyncCore[Request] = AsyncCore(
+                settings, default_ip_selector, _user_agent
+            )
+            self._on_warn = settings.on_warn
+        except Exception as error:
+            # Starlette builds a middleware inside the first call it serves, and uvicorn
+            # swallows what that raises: it started, and answered every request with a 500.
+            # Held, so __call__ can fail the start. Built by hand, it raises here.
+            if not _built_by_starlette(sys._getframe(1).f_code.co_name):
+                raise
+            self._broken = error
 
     async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
+        if self._broken is not None:
+            if scope["type"] == "lifespan":
+                await receive()
+                reason = f"{type(self._broken).__name__}: {self._broken}"
+                await send({"type": "lifespan.startup.failed", "message": reason})
+            raise self._broken.with_traceback(None)
         if scope["type"] == "websocket":
             self._warn_websocket()
         if scope["type"] != "http":
@@ -250,6 +272,28 @@ class VPNDetectionMiddleware:
             except Exception:  # noqa: BLE001 - a warning sink must never fail the connection
                 _log.exception("on_warn raised, so its warning goes to the log")
         _log.warning("%s", _WEBSOCKET_UNCHECKED)
+
+
+def _built_by_starlette(caller: str) -> bool:
+    """Whether the constructor was called by Starlette's lazy build of an app's middleware,
+    which happens while the server runs, rather than by code of the application's."""
+    if caller != "build_middleware_stack":
+        return False
+    try:
+        asyncio.get_running_loop()
+    except RuntimeError:
+        return False
+    return True
+
+
+def _check_on_blocked(on_blocked: object) -> None:
+    """Refuse an ``on_blocked`` that cannot be called where it is set: left in place, it
+    raised out of every request it should have refused."""
+    if on_blocked is not None and not callable(on_blocked):
+        raise TypeError(
+            "vpndetection: on_blocked must be callable, or None to leave it unset, "
+            f"not {type(on_blocked).__name__}"
+        )
 
 
 def _user_agent(request: Request) -> str | None:

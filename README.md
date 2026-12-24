@@ -155,7 +155,7 @@ The lookup is awaited, so other requests go on meanwhile. It may take 2.5 second
 | `on_missing_field` | `"warn"`, one log line for a condition your plan can't fill; `"raise"` answers `500` instead, `"ignore"` nothing |
 | `on_warn` | the `vpndetection` logger |
 
-FastAPI builds middleware late, so a misspelled option or an empty condition doesn't stop uvicorn: it starts, and every request is a `500`. Start it with `--lifespan on` and the mistake ends the deploy instead.
+A misspelled option or an empty condition stops uvicorn as it starts, with the reason in its log. Where no startup runs, as with `--lifespan off` or an app mounted inside another, every request is a `500` instead.
 
 ## A flag that is None
 
