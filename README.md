@@ -134,7 +134,7 @@ For pages you want found while servers are kept out, combine `block_condition={"
 
 With a slow answer, a revoked key or a used-up quota, the request goes on. `result` is `None` then, and `error` has the exception. `fail_closed=True`, which `block_if` takes too, refuses instead. [The go-live checklist](https://docs.vpndetection.io/get-started/production?utm_source=readme&utm_medium=referral&utm_campaign=sdk-python-fastapi) helps you pick per endpoint.
 
-The `vpndetection` logger reports a failing lookup, each sort once a minute at most: a used-up quota (`quota_exceeded`) and a refused key (`unauthorized` or `forbidden`) as errors, a timeout or a fault on our side as a warning. Have both kinds of error reach a person, since after a key was rotated carelessly every VPN gets five tries again.
+The `vpndetection` logger reports a failing lookup, each sort once a minute at most: a used-up quota (`quota_exceeded`) and a refused key (`unauthorized` or `forbidden`) as errors, a timeout or a fault on our side as a warning. Have both kinds of error reach a person, since after a key was rotated carelessly every VPN gets five tries again. An address that can't be read, such as one with a port on it, passes with no line, and only `error` says so.
 
 ## Latency
 
