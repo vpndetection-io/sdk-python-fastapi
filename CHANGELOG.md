@@ -2,6 +2,14 @@
 
 What each release changed for you, newest first. Each line is a commit's summary, linked to its full description and diff. Releases before 2.0.5 are described by their release commits.
 
+## 3.0.11 - 2026-12-24
+
+### Fixes
+
+- block_if takes a WebSocket route, and says why it cannot judge one ([`3e4508a`](https://github.com/vpndetection-io/sdk-python-fastapi/commit/3e4508a8b57811e8a520185a6823549dc0dd30e3))
+- An option that cannot work stops the server from starting ([`d81608e`](https://github.com/vpndetection-io/sdk-python-fastapi/commit/d81608ee3334ddbbadbbe6fff31ae0adf4a35545))
+- Require vpndetection 6.4.0: a failed lookup is logged, and test clients can share an app ([`507caab`](https://github.com/vpndetection-io/sdk-python-fastapi/commit/507caabe3b3b75ec60ae319d516d2aac4268feb1))
+
 ## 3.0.10 - 2026-12-23
 
 ### Fixes
