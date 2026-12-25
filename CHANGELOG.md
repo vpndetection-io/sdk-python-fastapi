@@ -2,6 +2,17 @@
 
 What each release changed for you, newest first. Each line is a commit's summary, linked to its full description and diff. Releases before 2.0.5 are described by their release commits.
 
+## 3.0.12 - 2026-12-25
+
+### Features
+
+- Require vpndetection 6.5.0: text that is no IP address is never looked up ([`f65c26f`](https://github.com/vpndetection-io/sdk-python-fastapi/commit/f65c26fbf8ea7b637ef3e52c8d34328e0589e971))
+
+### Fixes
+
+- A response given as on_blocked stops the app from starting ([`a7177b7`](https://github.com/vpndetection-io/sdk-python-fastapi/commit/a7177b704cb40813a6b22a38be1da1243507759f))
+- An on_blocked that returns nothing gets the 403, not a 500 ([`ccbf6bc`](https://github.com/vpndetection-io/sdk-python-fastapi/commit/ccbf6bcae96aabe9f5ef80265bec3a9b693102ac))
+
 ## 3.0.11 - 2026-12-24
 
 ### Fixes
