@@ -287,12 +287,15 @@ def _built_by_starlette(caller: str) -> bool:
 
 
 def _check_on_blocked(on_blocked: object) -> None:
-    """Refuse an ``on_blocked`` that cannot be called where it is set: left in place, it
-    raised out of every request it should have refused."""
-    if on_blocked is not None and not callable(on_blocked):
+    """Refuse an ``on_blocked`` that cannot be called with a request and its answer where it
+    is set: left in place, it raised out of every request it should have refused. A response
+    can be called too, as an ASGI app, so it is refused by its type."""
+    if on_blocked is not None and (
+        isinstance(on_blocked, Response) or not callable(on_blocked)
+    ):
         raise TypeError(
-            "vpndetection: on_blocked must be callable, or None to leave it unset, "
-            f"not {type(on_blocked).__name__}"
+            "vpndetection: on_blocked must be callable with the request and its answer, or "
+            f"None to leave it unset, not {type(on_blocked).__name__}"
         )
 
 

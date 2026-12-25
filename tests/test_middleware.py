@@ -1077,3 +1077,12 @@ def test_the_websocket_warning_survives_a_sink_that_raises(
     ):
         assert open_websocket(client) == "in"
     assert "a WebSocket connection was not checked" in caplog.records[-1].getMessage()
+
+
+# A response can be called, as an ASGI app, but not with a request and its answer.
+def test_a_response_as_on_blocked_is_refused_where_it_is_built() -> None:
+    ready_made: Any = JSONResponse({"error": "access denied"}, status_code=403)
+    with pytest.raises(TypeError, match="on_blocked must be callable"):
+        VPNDetectionMiddleware(_nothing, on_blocked=ready_made)
+    with pytest.raises(TypeError, match="on_blocked must be callable"):
+        get(app_with(on_blocked=ready_made))
