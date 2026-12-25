@@ -254,10 +254,12 @@ class VPNDetectionMiddleware:
         request.state.vpndetection = found
         if found.blocked:
             response = self._on_blocked(request, found)
-            if isinstance(response, Response):
-                await response(scope, receive, send)
-            else:
-                await (await response)(scope, receive, send)
+            if response is not None and not isinstance(response, Response):
+                response = await response
+            if response is None:
+                # One that only logs, or forgets its return: the request stays refused.
+                response = _refuse(request, found)
+            await response(scope, receive, send)
             return
         await self.app(scope, receive, send)
 

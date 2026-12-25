@@ -1086,3 +1086,23 @@ def test_a_response_as_on_blocked_is_refused_where_it_is_built() -> None:
         VPNDetectionMiddleware(_nothing, on_blocked=ready_made)
     with pytest.raises(TypeError, match="on_blocked must be callable"):
         get(app_with(on_blocked=ready_made))
+
+
+@pytest.mark.parametrize("asynchronous", [False, True], ids=["sync", "async"])
+def test_an_on_blocked_that_returns_nothing_still_refuses(asynchronous: bool) -> None:
+    seen: list[str | None] = []
+
+    def note(request: Request, found: Any) -> Any:
+        seen.append(found.ip)
+
+    async def note_async(request: Request, found: Any) -> Any:
+        seen.append(found.ip)
+
+    app = app_with(
+        client=serving({"is_vpn": True}),
+        ip_selector=fixed_ip,
+        block_condition={"is_vpn": True},
+        on_blocked=note_async if asynchronous else note,
+    )
+    assert get(app) == (403, {"error": "access denied"})
+    assert seen == [PUBLIC_IP], "on_blocked was still asked"
