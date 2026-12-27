@@ -2,6 +2,13 @@
 
 What each release changed for you, newest first. Each line is a commit's summary, linked to its full description and diff. Releases before 2.0.5 are described by their release commits.
 
+## 3.0.13 - 2026-12-27
+
+### Fixes
+
+- Require vpndetection 6.5.1: a wrong base URL is logged, and an async skip is refused ([`144ba3a`](https://github.com/vpndetection-io/sdk-python-fastapi/commit/144ba3afd7a0e90799d619d73adcca5ed3e1417e))
+- Package metadata: list Python 3.15 ([`e9f8436`](https://github.com/vpndetection-io/sdk-python-fastapi/commit/e9f8436adb9b0e90bd4ccaf0d66357a4cc2aac5b))
+
 ## 3.0.12 - 2026-12-25
 
 ### Features
