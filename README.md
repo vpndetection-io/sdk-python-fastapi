@@ -128,7 +128,22 @@ WebSockets are never looked up, and the first to get past a `block_condition` is
 
 ## Crawlers that prove themselves
 
-For pages you want found while servers are kept out, combine `block_condition={"is_hosting": True}` with `allow_bots=True`. The `User-Agent` of a request that claims to be a crawler then goes along with the lookup, and if the crawler's owner vouches for the address, no condition applies to it. With `allow_bots` on, `{"user_agent": {"verdict": "spoofed"}}` works too, and refuses whoever only pretends. Both need fields of [a paid plan](https://vpndetection.io/pricing?utm_source=readme&utm_medium=referral&utm_campaign=sdk-python-fastapi); on a key without the verdict, no crawler passes and one warning says why. A rule on `is_hosting` also refuses most people on a privacy relay, so keep it off the pages they use.
+For pages you want found while servers are kept out, combine `block_condition={"is_hosting": True}` with `allow_bots=True`. The `User-Agent` of a request that claims to be a crawler then goes along with the lookup, and if the crawler's owner vouches for the address, no condition applies to it. With `allow_bots` on, `{"user_agent": {"verdict": "spoofed"}}` works too, and refuses whoever only pretends, for up to four crawler names an address sends in an hour. Past those, the name isn't checked and that rule lets the request by, so also depend on this where it matters:
+
+```python
+from fastapi import HTTPException, Request
+from vpndetection.middleware import names_crawler
+from vpndetection_fastapi import lookup
+
+
+def refuse_unchecked_crawlers(request: Request) -> None:
+    found = lookup(request)
+    claims = names_crawler(request.headers.get("user-agent", ""))
+    if found and found.agent_unsent and not found.crawler and claims:
+        raise HTTPException(status_code=403, detail="access denied")
+```
+
+Both need fields of [a paid plan](https://vpndetection.io/pricing?utm_source=readme&utm_medium=referral&utm_campaign=sdk-python-fastapi); on a key without the verdict, no crawler passes and one warning says why. A rule on `is_hosting` also refuses most people on a privacy relay, so keep it off the pages they use.
 
 ## Requests without an answer
 
