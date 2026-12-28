@@ -243,16 +243,19 @@ def test_on_blocked_replaces_the_refusal() -> None:
 
 def test_skip_leaves_the_request_untouched() -> None:
     client = serving({"is_vpn": True})
-    status, body = get(
-        app_with(
-            client=client,
-            ip_selector=fixed_ip,
-            block_condition={"is_vpn": True},
-            skip=lambda request: request.url.path == "/",
-        )
+    app = app_with(
+        client=client,
+        ip_selector=fixed_ip,
+        block_condition={"is_vpn": True},
+        skip=lambda request: "x-skip" in request.headers,
     )
+    status, body = get(app, {"x-skip": "1"})
     assert status == 200 and body["attached"] is False
     assert client.asked == []
+    # One it does not claim is judged, so this fails with the middleware taken out.
+    with TestClient(app, client=("127.0.0.1", 12345)) as browser:
+        assert browser.get("/").status_code == 403
+    assert client.asked == [PUBLIC_IP]
 
 
 def test_a_failing_lookup_lets_the_visitor_through() -> None:
