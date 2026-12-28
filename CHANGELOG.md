@@ -2,6 +2,16 @@
 
 What each release changed for you, newest first. Each line is a commit's summary, linked to its full description and diff. Releases before 2.0.5 are described by their release commits.
 
+## 3.0.14 - 2026-12-28
+
+### Features
+
+- Require vpndetection 6.6.0: a proxy answer says how the address matched ([`a015d70`](https://github.com/vpndetection-io/sdk-python-fastapi/commit/a015d7073d006db48038a95a1f4af6837d23317d))
+
+### Fixes
+
+- The README's add_middleware line passes a type check ([`15ec015`](https://github.com/vpndetection-io/sdk-python-fastapi/commit/15ec0152e1c489125954357b190acb744e7ba494))
+
 ## 3.0.13 - 2026-12-27
 
 ### Fixes
