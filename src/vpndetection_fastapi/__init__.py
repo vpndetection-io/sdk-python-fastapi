@@ -20,12 +20,13 @@ import asyncio
 import logging
 import sys
 from collections.abc import Awaitable, Callable
-from typing import Any
+from typing import Any, TypedDict, Unpack
 
 from starlette.exceptions import HTTPException, WebSocketException
 from starlette.requests import HTTPConnection, Request
 from starlette.responses import JSONResponse, Response
 from starlette.types import ASGIApp, Receive, Scope, Send
+from vpndetection import AsyncVPNDetection, VPNDetection
 from vpndetection.middleware import (
     AsyncCore,
     Conditions,
@@ -179,6 +180,24 @@ def block_if(
     return dependency
 
 
+class _Options(TypedDict, total=False):
+    """What :class:`vpndetection.middleware.Options` takes, for a type checker: with
+    ``**options: Any``, Starlette refused the class in ``add_middleware``."""
+
+    client: VPNDetection | AsyncVPNDetection | None
+    api_key: str | None
+    base_url: str | None
+    timeout: float | None
+    retries: float | None
+    ip_selector: IpSelector[Request] | None
+    block_condition: Conditions | None
+    fail_closed: bool
+    on_missing_field: MissingFieldAction
+    skip: Callable[[Request], bool] | None
+    on_warn: Callable[[str], None] | None
+    allow_bots: bool
+
+
 class VPNDetectionMiddleware:
     """Classify the visitor, and optionally refuse the request.
 
@@ -209,7 +228,7 @@ class VPNDetectionMiddleware:
         app: ASGIApp,
         *,
         on_blocked: Callable[[Request, Lookup], Response | Awaitable[Response]] | None = None,
-        **options: Any,
+        **options: Unpack[_Options],
     ) -> None:
         self.app = app
         self._broken: Exception | None = None
