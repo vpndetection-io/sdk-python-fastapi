@@ -7,7 +7,7 @@ import re
 from typing import Any
 
 import httpx
-from fastapi import Depends, FastAPI
+from fastapi import Depends, FastAPI, WebSocket
 from mypy import api
 from starlette.testclient import TestClient
 from vpndetection import AsyncVPNDetection
@@ -36,7 +36,7 @@ def test_the_registration_line_passes_a_type_check(tmp_path: pathlib.Path) -> No
     assert status == 0, out + err
 
 
-def test_the_readmes_check_refuses_a_crawler_name_past_the_fourth() -> None:
+def the_readmes_check() -> Any:
     [block] = [
         code
         for code in re.findall(r"```python\n(.*?)```", README, re.DOTALL)
@@ -44,7 +44,10 @@ def test_the_readmes_check_refuses_a_crawler_name_past_the_fourth() -> None:
     ]
     names: dict[str, Any] = {}
     exec(block, names)  # noqa: S102 - our own README
+    return names["refuse_unchecked_crawlers"]
 
+
+def test_the_readmes_check_refuses_a_crawler_name_past_the_fourth() -> None:
     async def spoofed(request: httpx.Request) -> httpx.Response:
         verdict = {"agent": "Googlebot", "kind": "search_engine", "verdict": "spoofed"}
         body: dict[str, Any] = {"ip": request.url.path.lstrip("/"), "is_vpn": False}
@@ -52,7 +55,7 @@ def test_the_readmes_check_refuses_a_crawler_name_past_the_fourth() -> None:
             body["user_agent"] = verdict
         return httpx.Response(200, json=body)
 
-    app = FastAPI(dependencies=[Depends(names["refuse_unchecked_crawlers"])])
+    app = FastAPI(dependencies=[Depends(the_readmes_check())])
     app.add_middleware(
         VPNDetectionMiddleware,
         client=AsyncVPNDetection(transport=httpx.MockTransport(spoofed)),
@@ -71,3 +74,21 @@ def test_the_readmes_check_refuses_a_crawler_name_past_the_fourth() -> None:
 
     assert statuses == [403] * 6
     assert browser == 200
+
+
+def test_the_readmes_check_leaves_a_private_address_and_a_websocket_alone() -> None:
+    app = FastAPI(dependencies=[Depends(the_readmes_check())])
+    app.add_middleware(
+        VPNDetectionMiddleware, ip_selector=lambda _: "10.0.0.5", allow_bots=True
+    )
+    app.get("/")(lambda: {"served": True})
+
+    @app.websocket("/ws")
+    async def socket(websocket: WebSocket) -> None:
+        await websocket.accept()
+        await websocket.send_text("open")
+
+    with TestClient(app) as client:
+        assert client.get("/", headers={"user-agent": "Uptime-Kuma/1.23"}).status_code == 200
+        with client.websocket_connect("/ws", headers={"user-agent": "Googlebot/1"}) as ws:
+            assert ws.receive_text() == "open"

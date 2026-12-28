@@ -131,15 +131,18 @@ WebSockets are never looked up, and the first to get past a `block_condition` is
 For pages you want found while servers are kept out, combine `block_condition={"is_hosting": True}` with `allow_bots=True`. The `User-Agent` of a request that claims to be a crawler then goes along with the lookup, and if the crawler's owner vouches for the address, no condition applies to it. With `allow_bots` on, `{"user_agent": {"verdict": "spoofed"}}` works too, and refuses whoever only pretends, for up to four crawler names an address sends in an hour. Past those, the name isn't checked and that rule lets the request by, so also depend on this where it matters:
 
 ```python
-from fastapi import HTTPException, Request
+from fastapi import HTTPException
+from starlette.requests import HTTPConnection
 from vpndetection.middleware import names_crawler
 from vpndetection_fastapi import lookup
 
 
-def refuse_unchecked_crawlers(request: Request) -> None:
+def refuse_unchecked_crawlers(request: HTTPConnection) -> None:
     found = lookup(request)
+    if found is None or found.result is None or found.result.is_bogon:
+        return
     claims = names_crawler(request.headers.get("user-agent", ""))
-    if found and found.agent_unsent and not found.crawler and claims:
+    if claims and found.agent_unsent and not found.crawler:
         raise HTTPException(status_code=403, detail="access denied")
 ```
 
