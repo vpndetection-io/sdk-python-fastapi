@@ -1122,3 +1122,20 @@ def test_an_address_written_with_its_port_is_still_refused() -> None:
     status, _ = get(app, headers={"X-Real-IP": f"{PUBLIC_IP}:51234"})
 
     assert status == 403 and client.asked == [PUBLIC_IP]  # type: ignore[attr-defined]
+
+
+def test_an_async_on_warn_is_told_of_a_websocket_that_passed_unchecked() -> None:
+    warnings: list[str] = []
+
+    async def sink(message: str) -> None:
+        warnings.append(message)
+
+    on_warn: Any = sink
+    app = websocket_app(
+        None, None, client=serving({}), block_condition={"is_vpn": True}, on_warn=on_warn
+    )
+    with TestClient(app, client=(PUBLIC_IP, 12345)) as client:
+        assert open_websocket(client) == "in"
+
+    [line] = warnings
+    assert "a WebSocket connection was not checked" in line

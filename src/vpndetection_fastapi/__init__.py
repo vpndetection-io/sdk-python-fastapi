@@ -17,10 +17,11 @@ framework-agnostic half lives in ``vpndetection.middleware``.
 from __future__ import annotations
 
 import asyncio
+import inspect
 import logging
 import sys
 from collections.abc import Awaitable, Callable
-from typing import Any, TypedDict, Unpack
+from typing import Any, TypedDict, Unpack, cast
 
 from starlette.exceptions import HTTPException, WebSocketException
 from starlette.requests import HTTPConnection, Request
@@ -241,6 +242,7 @@ class VPNDetectionMiddleware:
                 settings, default_ip_selector, _user_agent
             )
             self._on_warn = settings.on_warn
+            self._warn_timeout = 2.5 if settings.timeout is None else settings.timeout
         except Exception as error:
             # Starlette builds a middleware inside the first call it serves, and uvicorn
             # swallows what that raises: it started, and answered every request with a 500.
@@ -257,7 +259,7 @@ class VPNDetectionMiddleware:
                 await send({"type": "lifespan.startup.failed", "message": reason})
             raise self._broken.with_traceback(None)
         if scope["type"] == "websocket":
-            self._warn_websocket()
+            await self._warn_websocket()
         if scope["type"] != "http":
             await self.app(scope, receive, send)
             return
@@ -282,16 +284,20 @@ class VPNDetectionMiddleware:
             return
         await self.app(scope, receive, send)
 
-    def _warn_websocket(self) -> None:
+    async def _warn_websocket(self) -> None:
         if self._websocket_warned or not self._core.blocking:
             return
         self._websocket_warned = True
         if self._on_warn is not None:
             try:
-                self._on_warn(_WEBSOCKET_UNCHECKED)
+                said = cast("Callable[[str], object]", self._on_warn)(_WEBSOCKET_UNCHECKED)
+                # An ``async def`` one, which the core awaits too.
+                if inspect.isawaitable(said):
+                    async with asyncio.timeout(self._warn_timeout):
+                        await said
                 return
             except Exception:  # noqa: BLE001 - a warning sink must never fail the connection
-                _log.exception("on_warn raised, so its warning goes to the log")
+                _log.exception("on_warn failed, so its warning goes to the log")
         _log.warning("%s", _WEBSOCKET_UNCHECKED)
 
 
