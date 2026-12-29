@@ -291,11 +291,19 @@ class VPNDetectionMiddleware:
         if self._on_warn is not None:
             try:
                 said = cast("Callable[[str], object]", self._on_warn)(_WEBSOCKET_UNCHECKED)
-                # An ``async def`` one, which the core awaits too.
-                if inspect.isawaitable(said):
+                # An ``async def`` one, which the core awaits too. A task or a future runs
+                # by itself.
+                if inspect.isawaitable(said) and not asyncio.isfuture(said):
                     async with asyncio.timeout(self._warn_timeout):
                         await said
                 return
+            except asyncio.CancelledError:
+                task = asyncio.current_task()
+                # The connection's own cancellation, not one ``on_warn`` raised by itself.
+                if task is not None and task.cancelling():
+                    _log.warning("%s", _WEBSOCKET_UNCHECKED)
+                    raise
+                _log.exception("on_warn failed, so its warning goes to the log")
             except Exception:  # noqa: BLE001 - a warning sink must never fail the connection
                 _log.exception("on_warn failed, so its warning goes to the log")
         _log.warning("%s", _WEBSOCKET_UNCHECKED)

@@ -1139,3 +1139,48 @@ def test_an_async_on_warn_is_told_of_a_websocket_that_passed_unchecked() -> None
 
     [line] = warnings
     assert "a WebSocket connection was not checked" in line
+
+
+def test_an_on_warn_that_cancels_itself_leaves_the_websocket_open(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    async def sink(message: str) -> None:
+        raise asyncio.CancelledError
+
+    on_warn: Any = sink
+    app = websocket_app(
+        None, None, client=serving({}), block_condition={"is_vpn": True}, on_warn=on_warn
+    )
+    with (
+        caplog.at_level("WARNING", logger="vpndetection"),
+        TestClient(app, client=(PUBLIC_IP, 12345)) as client,
+    ):
+        assert open_websocket(client) == "in"
+    assert "a WebSocket connection was not checked" in caplog.records[-1].getMessage()
+
+
+def test_a_task_an_on_warn_schedules_is_left_to_run() -> None:
+    tasks: list[asyncio.Task[None]] = []
+    said: list[str] = []
+
+    async def send(message: str) -> None:
+        await asyncio.sleep(0.2)
+        said.append(message)
+
+    def on_warn(message: str) -> Any:
+        tasks.append(asyncio.ensure_future(send(message)))
+        return tasks[-1]
+
+    app = websocket_app(
+        None,
+        None,
+        client=serving({}),
+        block_condition={"is_vpn": True},
+        on_warn=on_warn,
+        timeout=0.05,
+    )
+    with TestClient(app, client=(PUBLIC_IP, 12345)) as client:
+        assert open_websocket(client) == "in"
+        client.portal.call(asyncio.wait, tasks)  # type: ignore[union-attr]
+
+    assert len(said) == 1
