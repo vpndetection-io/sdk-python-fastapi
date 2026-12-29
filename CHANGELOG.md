@@ -2,6 +2,13 @@
 
 What each release changed for you, newest first. Each line is a commit's summary, linked to its full description and diff. Releases before 2.0.5 are described by their release commits.
 
+## 3.0.15 - 2026-12-29
+
+### Fixes
+
+- Require vpndetection 6.6.1: an address written with its port is no longer let through ([`7f42e49`](https://github.com/vpndetection-io/sdk-python-fastapi/commit/7f42e498d636df09a70c25effce68f16c901b4be))
+- An async on_warn is told of a WebSocket that passed unchecked ([`fac3a01`](https://github.com/vpndetection-io/sdk-python-fastapi/commit/fac3a015f920c8f13cbef14c46695f0bb77334a3))
+
 ## 3.0.14 - 2026-12-28
 
 ### Features
