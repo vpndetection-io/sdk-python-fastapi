@@ -1109,3 +1109,16 @@ def test_an_on_blocked_that_returns_nothing_still_refuses(asynchronous: bool) ->
     )
     assert get(app) == (403, {"error": "access denied"})
     assert seen == [PUBLIC_IP], "on_blocked was still asked"
+
+
+def test_an_address_written_with_its_port_is_still_refused() -> None:
+    client = serving({"is_vpn": True})
+    app = app_with(
+        client=client,
+        ip_selector=header_ip_selector("X-Real-IP"),
+        block_condition={"is_vpn": True},
+    )
+
+    status, _ = get(app, headers={"X-Real-IP": f"{PUBLIC_IP}:51234"})
+
+    assert status == 403 and client.asked == [PUBLIC_IP]  # type: ignore[attr-defined]
