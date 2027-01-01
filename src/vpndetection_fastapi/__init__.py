@@ -21,7 +21,7 @@ import inspect
 import logging
 import sys
 from collections.abc import Awaitable, Callable
-from typing import Any, TypedDict, Unpack, cast
+from typing import Any, TypedDict, Unpack
 
 from starlette.exceptions import HTTPException, WebSocketException
 from starlette.requests import HTTPConnection, Request
@@ -241,7 +241,7 @@ class VPNDetectionMiddleware:
             self._core: AsyncCore[Request] = AsyncCore(
                 settings, default_ip_selector, _user_agent
             )
-            self._on_warn = settings.on_warn
+            self._on_warn: Callable[[str], object] | None = settings.on_warn
             self._warn_timeout = 2.5 if settings.timeout is None else settings.timeout
         except Exception as error:
             # Starlette builds a middleware inside the first call it serves, and uvicorn
@@ -290,7 +290,7 @@ class VPNDetectionMiddleware:
         self._websocket_warned = True
         if self._on_warn is not None:
             try:
-                said = cast("Callable[[str], object]", self._on_warn)(_WEBSOCKET_UNCHECKED)
+                said = self._on_warn(_WEBSOCKET_UNCHECKED)
                 # An ``async def`` one, which the core awaits too. A task or a future runs
                 # by itself.
                 if inspect.isawaitable(said) and not asyncio.isfuture(said):
