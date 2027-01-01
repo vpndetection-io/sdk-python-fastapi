@@ -142,11 +142,12 @@ def refuse_unchecked_crawlers(request: HTTPConnection) -> None:
     if found is None or found.result is None or found.result.is_bogon:
         return
     claims = names_crawler(request.headers.get("user-agent", ""))
-    if claims and found.agent_unsent and not found.crawler:
+    bot = found.result.bot
+    if claims and found.agent_unsent and bot is not None and not bot.verified:
         raise HTTPException(status_code=403, detail="access denied")
 ```
 
-Both need fields of [a paid plan](https://vpndetection.io/pricing?utm_source=readme&utm_medium=referral&utm_campaign=sdk-python-fastapi); on a key without the verdict, no crawler passes and one warning says why. A rule on `is_hosting` also refuses most people on a privacy relay, so keep it off the pages they use.
+The check needs `user_agent` and `bot` from [a paid plan](https://vpndetection.io/pricing?utm_source=readme&utm_medium=referral&utm_campaign=sdk-python-fastapi). Without `bot`, the example leaves the decision to your other rules after the fourth crawler name. A rule on `is_hosting` also refuses most people on a privacy relay, so keep it off the pages they use.
 
 ## Requests without an answer
 

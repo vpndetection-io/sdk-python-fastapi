@@ -7,6 +7,7 @@ import re
 from typing import Any
 
 import httpx
+import pytest
 from fastapi import Depends, FastAPI, WebSocket
 from mypy import api
 from starlette.testclient import TestClient
@@ -47,18 +48,25 @@ def the_readmes_check() -> Any:
     return names["refuse_unchecked_crawlers"]
 
 
-def test_the_readmes_check_refuses_a_crawler_name_past_the_fourth() -> None:
+@pytest.mark.parametrize(
+    ("served", "status"),
+    [(True, 403), (False, 200)],
+    ids=["spoofed", "no-crawler-fields"],
+)
+def test_the_readmes_check_after_four_agents(served: bool, status: int) -> None:
     async def spoofed(request: httpx.Request) -> httpx.Response:
         verdict = {"agent": "Googlebot", "kind": "search_engine", "verdict": "spoofed"}
         body: dict[str, Any] = {"ip": request.url.path.lstrip("/"), "is_vpn": False}
-        if "user_agent" in request.url.params:
-            body["user_agent"] = verdict
+        if served:
+            body["bot"] = {"verified": False}
+            if "user_agent" in request.url.params:
+                body["user_agent"] = verdict
         return httpx.Response(200, json=body)
 
     app = FastAPI(dependencies=[Depends(the_readmes_check())])
     app.add_middleware(
         VPNDetectionMiddleware,
-        client=AsyncVPNDetection(transport=httpx.MockTransport(spoofed)),
+        client=AsyncVPNDetection("k_1", transport=httpx.MockTransport(spoofed)),
         ip_selector=lambda _: "45.83.91.1",
         allow_bots=True,
         block_condition={"user_agent": {"verdict": "spoofed"}},
@@ -72,7 +80,7 @@ def test_the_readmes_check_refuses_a_crawler_name_past_the_fourth() -> None:
         ]
         browser = client.get("/", headers={"user-agent": "Mozilla/5.0"}).status_code
 
-    assert statuses == [403] * 6
+    assert statuses == [status] * 6
     assert browser == 200
 
 
