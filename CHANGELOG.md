@@ -2,6 +2,12 @@
 
 What each release changed for you, newest first. Each line is a commit's summary, linked to its full description and diff. Releases before 2.0.5 are described by their release commits.
 
+## 3.0.16 - 2027-01-01
+
+### Fixes
+
+- Require vpndetection 6.6.2 to reject ambiguous base URLs ([`0290a17`](https://github.com/vpndetection-io/sdk-python-fastapi/commit/0290a172c636666fc1805f627d8902489cb16f10))
+
 ## 3.0.15 - 2026-12-29
 
 ### Fixes
